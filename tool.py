@@ -1517,6 +1517,601 @@ def apply_exploded_view():
             ob.location += out_dir.normalized() * 0.018
 
 
+# ---------------------------------------------------------------------------
+# Explainer Video Mode (75 s, 4:5, 5 scenes, smooth Bézier easing, MP4 export)
+# ---------------------------------------------------------------------------
+
+def _set_bezier_ease(obj):
+    """Apply smooth ease-in/ease-out (AUTO_CLAMPED Bézier) to all F-curves on obj."""
+    if not obj.animation_data or not obj.animation_data.action:
+        return
+    for fc in obj.animation_data.action.fcurves:
+        for kp in fc.keyframe_points:
+            kp.interpolation = 'BEZIER'
+            kp.handle_left_type = 'AUTO_CLAMPED'
+            kp.handle_right_type = 'AUTO_CLAMPED'
+
+
+def _kf(obj, data_path, frame, value):
+    """Set property value and insert keyframe at integer frame."""
+    setattr(obj, data_path, value)
+    obj.keyframe_insert(data_path=data_path, frame=frame)
+
+
+def _kf_vis(obj, frame_on, frame_off, total_frames):
+    """Key hide_render / hide_viewport on obj AND all its descendants so visibility is exact."""
+    targets = [obj] + list(obj.children_recursive)
+    for t in targets:
+        for prop in ('hide_render', 'hide_viewport'):
+            if frame_on > 1:
+                _kf(t, prop, 1, True)
+                _kf(t, prop, max(1, frame_on - 1), True)
+            _kf(t, prop, frame_on, False)
+            if frame_off < total_frames:
+                _kf(t, prop, frame_off, False)
+                _kf(t, prop, min(total_frames, frame_off + 1), True)
+
+
+def _emissive_mat(name, rgb, strength=1.25):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new('ShaderNodeOutputMaterial')
+    em = nt.nodes.new('ShaderNodeEmission')
+    em.inputs['Color'].default_value = (*rgb, 1.0)
+    em.inputs['Strength'].default_value = strength
+    nt.links.new(em.outputs['Emission'], out.inputs['Surface'])
+    MAT[name] = m
+    return m
+
+
+def _make_3d_label(name, text, pos, cam_ob, col, bg_mat, txt_mat, size=.013):
+    """Floating 3D label with dark pill backing that tracks the explainer camera."""
+    anchor = bpy.data.objects.new(f'LabelAnchor_{name}', None)
+    col.objects.link(anchor)
+    anchor.location = pos
+    con = anchor.constraints.new('TRACK_TO')
+    con.target = cam_ob
+    con.track_axis = 'TRACK_Z'
+    con.up_axis = 'UP_Y'
+
+    cu = bpy.data.curves.new(f'LabelText_{name}', 'FONT')
+    cu.body = text
+    cu.size = size
+    cu.align_x = 'CENTER'
+    cu.align_y = 'CENTER'
+    cu.extrude = 0.0004
+    txt_ob = bpy.data.objects.new(f'Label_{name}', cu)
+    col.objects.link(txt_ob)
+    txt_ob.data.materials.append(txt_mat)
+    txt_ob.location = (0.0, 0.0, 0.0012)
+    txt_ob.parent = anchor
+    for ray in ('shadow', 'diffuse', 'glossy'):
+        setattr(txt_ob, 'visible_' + ray, False)
+
+    # Dark rounded pill backing sized proportionally to text length
+    bw = max(0.036, len(text) * size * 0.68 + 0.012)
+    bh = size * 1.85
+    verts = [(-bw / 2, -bh / 2, 0), (bw / 2, -bh / 2, 0),
+             (bw / 2, bh / 2, 0), (-bw / 2, bh / 2, 0)]
+    me = bpy.data.meshes.new(f'LabelBg_{name}')
+    me.from_pydata(verts, [], [(0, 1, 2, 3)])
+    me.materials.append(bg_mat)
+    bg_ob = bpy.data.objects.new(f'LabelBg_{name}', me)
+    col.objects.link(bg_ob)
+    bg_ob.parent = anchor
+    for ray in ('shadow', 'diffuse', 'glossy'):
+        setattr(bg_ob, 'visible_' + ray, False)
+    return anchor
+
+
+def _make_hud_banner(name, title, subtitle, cam_ob, col, bg_mat, title_mat, sub_mat, y_offset=-0.056):
+    """Camera-parented on-screen HUD title card (clean 4:5 lower-third, always in front of tool)."""
+    anchor = bpy.data.objects.new(f'HUD_{name}', None)
+    col.objects.link(anchor)
+    anchor.parent = cam_ob
+    # Place at z = -0.22 m in camera space (always cleanly in front of the wrench)
+    anchor.location = (0.0, y_offset, -0.22)
+
+    s = 0.44
+    bw = 0.265 * s
+    bh = (0.044 if subtitle else 0.028) * s
+    verts = [(-bw / 2, -bh / 2, 0), (bw / 2, -bh / 2, 0),
+             (bw / 2, bh / 2, 0), (-bw / 2, bh / 2, 0)]
+    me = bpy.data.meshes.new(f'HUDBg_{name}')
+    me.from_pydata(verts, [], [(0, 1, 2, 3)])
+    me.materials.append(bg_mat)
+    bg_ob = bpy.data.objects.new(f'HUDBg_{name}', me)
+    col.objects.link(bg_ob)
+    bg_ob.parent = anchor
+    for ray in ('shadow', 'diffuse', 'glossy'):
+        setattr(bg_ob, 'visible_' + ray, False)
+
+    # Crimson left accent bar on HUD card
+    acc_mat = _emissive_mat(f'HUDAccent_{name}', (.82, .04, .05), strength=1.2)
+    averts = [(-bw / 2, -bh / 2, 0.0002), (-bw / 2 + 0.0045 * s, -bh / 2, 0.0002),
+              (-bw / 2 + 0.0045 * s, bh / 2, 0.0002), (-bw / 2, bh / 2, 0.0002)]
+    ame = bpy.data.meshes.new(f'HUDAcc_{name}')
+    ame.from_pydata(averts, [], [(0, 1, 2, 3)])
+    ame.materials.append(acc_mat)
+    acc_ob = bpy.data.objects.new(f'HUDAcc_{name}', ame)
+    col.objects.link(acc_ob)
+    acc_ob.parent = anchor
+    for ray in ('shadow', 'diffuse', 'glossy'):
+        setattr(acc_ob, 'visible_' + ray, False)
+
+    # Main title text
+    cu1 = bpy.data.curves.new(f'HUDTitle_{name}', 'FONT')
+    cu1.body = title
+    cu1.size = (0.0115 if len(title) < 28 else 0.0076) * s
+    cu1.align_x = 'CENTER'
+    cu1.align_y = 'CENTER'
+    t1 = bpy.data.objects.new(f'HUDTitle_{name}', cu1)
+    col.objects.link(t1)
+    t1.data.materials.append(title_mat)
+    t1.location = (0.0, (0.0075 if subtitle else 0.0) * s, 0.0005)
+    t1.parent = anchor
+    for ray in ('shadow', 'diffuse', 'glossy'):
+        setattr(t1, 'visible_' + ray, False)
+
+    if subtitle:
+        cu2 = bpy.data.curves.new(f'HUDSub_{name}', 'FONT')
+        cu2.body = subtitle
+        cu2.size = 0.0082 * s
+        cu2.align_x = 'CENTER'
+        cu2.align_y = 'CENTER'
+        t2 = bpy.data.objects.new(f'HUDSub_{name}', cu2)
+        col.objects.link(t2)
+        t2.data.materials.append(sub_mat)
+        t2.location = (0.0, -0.0095 * s, 0.0005)
+        t2.parent = anchor
+        for ray in ('shadow', 'diffuse', 'glossy'):
+            setattr(t2, 'visible_' + ray, False)
+    return anchor
+
+
+def _build_hex_nut_assembly(col):
+    """Large machined steel hex nut engaged on the square drive for Scene 3."""
+    cx, cz = -0.073, 0.036
+    pivot = bpy.data.objects.new('Explainer_HexNut_Pivot', None)
+    col.objects.link(pivot)
+    pivot.location = (cx, -0.056, cz)
+
+    nut_mat = mat('Explainer Steel Nut', (.42, .45, .49), .92, .22)
+    flange_mat = mat('Explainer Flange Washer', (.18, .20, .23), .88, .28)
+
+    # Heavy hex nut (50 mm across flats, crisp 6-sided silhouette clearly visible from camera)
+    R = 0.026 / cos(pi / 6.0)
+    nut = lathe('Large hex nut',
+                [(R * .92, 0.0), (R, 0.0025), (R, 0.022), (R * .92, 0.025)],
+                (0.0, 0.0, 0.0), (0.0, -1.0, 0.0), nut_mat, col.name, n=6, cap_ends=True)
+    nut.data.polygons.foreach_set('use_smooth', np.zeros(len(nut.data.polygons), dtype=bool))
+    bevel(nut, .0010, 2)
+    nut.parent = pivot
+
+    # Flange washer BEHIND the hex nut (+Y side) so the hexagonal flats face the camera cleanly
+    washer = lathe('Hex nut flange',
+                   [(0.033, 0.0), (0.033, 0.004), (0.031, 0.005)],
+                   (0.0, 0.005, 0.0), (0.0, -1.0, 0.0), flange_mat, col.name, n=48, cap_ends=True)
+    washer.parent = pivot
+
+    # Threaded stud protruding cleanly from the center of the hex nut
+    stud = cylinder('Bolt stud', (0.0, -0.022, 0.0), (0.0, -0.034, 0.0),
+                    0.012, flange_mat, col.name, n=32, chamfer=.0015)
+    stud.parent = pivot
+
+    # Crisp golden radial index bar on the front face of the hex nut so each 30° turn is unmistakable
+    mark_mat = _emissive_mat('Nut Index Marker', (1.0, .68, .05), strength=1.5)
+    marker = box('Nut index stripe', (0.0, -0.0258, 0.019), (0.005, 0.002, 0.014),
+                 mark_mat, col.name, r=.0003, segs=1)
+    marker.parent = pivot
+    return pivot
+
+
+def _build_oil_flow_arrow(col):
+    """Curved glowing hydraulic oil-flow arrow from couplers into the cylinder for Scene 3."""
+    arrow_mat = _emissive_mat('Hydraulic Oil Arrow', (1.0, .42, .02), strength=2.2)
+    anchor = bpy.data.objects.new('Explainer_OilArrow', None)
+    col.objects.link(anchor)
+
+    # Curved tube from couplers down toward cylinder inlet (y = -0.042 cleanly in front of hub)
+    pts = [
+        (0.068, -0.042, 0.168),
+        (0.030, -0.042, 0.165),
+        (-0.005, -0.042, 0.156),
+        (-0.022, -0.042, 0.136),
+        (0.008, -0.042, 0.118),
+        (0.038, -0.042, 0.106),
+    ]
+    shaft = tube('Oil flow shaft', pts, 0.0032, arrow_mat, col.name, sides=14)
+    shaft.parent = anchor
+    shaft.visible_shadow = False
+
+    # Conical arrowhead pointing into the cylinder
+    p_end = Vector(pts[-1])
+    p_dir = (Vector(pts[-1]) - Vector(pts[-2])).normalized()
+    head = lathe('Oil flow head',
+                 [(0.0085, 0.0), (0.0002, 0.016)],
+                 p_end, p_dir, arrow_mat, col.name, n=20, cap_ends=True)
+    head.parent = anchor
+    head.visible_shadow = False
+    return anchor
+
+
+def _build_piston_indicator(col):
+    """Subtle chrome hydraulic piston rod indicator sliding smoothly along cylinder axis in Scene 3."""
+    piston_mat = _emissive_mat('Piston Pressure Rod', (.15, .75, 1.0), strength=1.5)
+    anchor = bpy.data.objects.new('Explainer_Piston', None)
+    col.objects.link(anchor)
+    rod = cylinder('Hydraulic piston indicator', (0.052, -0.0365, 0.0925), (0.002, -0.0365, 0.0925),
+                   0.0042, piston_mat, col.name, n=24, chamfer=.001)
+    rod.parent = anchor
+    rod.visible_shadow = False
+    return anchor
+
+
+def build_explainer_video(quality='preview', out_path=None, render=True, frame_range=None):
+    """Build and render the 75-second 4:5 explainer video (5 scenes, smooth easing).
+
+    Parameters:
+        quality     : 'preview' (720x900 @ 12 fps) or 'final' (1080x1350 @ 24 fps)
+        out_path    : output MP4 path (defaults to <repo>/output/explainer/tool_explainer.mp4)
+        render      : if True, renders the MP4 directly to disk
+        frame_range : optional (start, end) frame override for quick spot checks
+    """
+    sc = bpy.context.scene
+    is_final = (quality == 'final')
+    fps = 24 if is_final else 12
+    res_x, res_y = (1080, 1350) if is_final else (720, 900)
+    duration_sec = 75.0
+    total_frames = int(round(duration_sec * fps))
+
+    def f(sec):
+        return max(1, min(total_frames, int(round(sec * fps)) + 1))
+
+    # Dedicated helper collection for explainer-only rigs/HUD/props
+    exp_col = bpy.data.collections.new('Explainer')
+    sc.collection.children.link(exp_col)
+    COL['Explainer'] = exp_col
+
+    # Ensure branding is ON for the explainer
+    if not COL['Branding'].objects:
+        PARAMS['SHOW_BRANDING'] = True
+        opt('branding', build_branding)
+
+    # Create dedicated 4:5 Explainer Camera + Track-To Target
+    target_empty = bpy.data.objects.new('Explainer_Target', None)
+    exp_col.objects.link(target_empty)
+    target_empty.location = (-0.005, 0.0, 0.085)
+
+    cam_data = bpy.data.cameras.new('Explainer_Cam')
+    cam_data.lens = 50.0
+    cam_data.sensor_width = 36.0
+    cam_data.clip_start = 0.005
+    cam_data.clip_end = 50.0
+    cam_ob = bpy.data.objects.new('Explainer_Cam', cam_data)
+    COL['Camaras'].objects.link(cam_ob)
+    con = cam_ob.constraints.new('TRACK_TO')
+    con.target = target_empty
+    con.track_axis = 'TRACK_NEGATIVE_Z'
+    con.up_axis = 'UP_Y'
+    sc.camera = cam_ob
+
+    # Helper to reparent objects cleanly to animation pivots (preserving world transform)
+    def make_pivot(name, loc=(0.0, 0.0, 0.0)):
+        p = bpy.data.objects.new(name, None)
+        exp_col.objects.link(p)
+        p.location = loc
+        bpy.context.view_layer.update()
+        return p
+
+    def reparent(obs, pivot):
+        for ob in obs:
+            mw = ob.matrix_world.copy()
+            ob.parent = pivot
+            ob.matrix_parent_inverse = pivot.matrix_world.inverted()
+            ob.matrix_world = mw
+
+    # Subassembly pivots (Cuerpo + Branding stay anchored at origin!)
+    drive_center = (-0.073, 0.0, 0.036)
+    piv_cabezal_lh = make_pivot('Pivot_Cabezal_LH', drive_center)
+    piv_cabezal_rh = make_pivot('Pivot_Cabezal_RH', drive_center)
+    piv_cilindro = make_pivot('Pivot_Cilindro', (0.0, 0.0, 0.0))
+    piv_bloque = make_pivot('Pivot_BloqueAcoples', (0.0, 0.0, 0.0))
+    piv_acoples = make_pivot('Pivot_Acoples', (0.0, 0.0, 0.0))
+
+    reparent([o for o in COL['Cabezal'].objects if not o.name.startswith('RH ')], piv_cabezal_lh)
+    reparent([o for o in COL['Cabezal'].objects if o.name.startswith('RH ')], piv_cabezal_rh)
+    reparent(list(COL['Cilindro'].objects), piv_cilindro)
+
+    bloque_names = {'Swivel base collar', 'Swivel clevis block', 'Swivel pivot barrel', 'Hydraulic manifold block'}
+    reparent([o for o in COL['Acoples'].objects if o.name in bloque_names], piv_bloque)
+    reparent([o for o in COL['Acoples'].objects if o.name not in bloque_names], piv_acoples)
+
+    # Track bolts for Scene 2 step 5 (lateral outward slide)
+    bolt_base = {}
+    for ob in COL['Tornilleria'].objects:
+        if 'rivet' in ob.name.lower():
+            continue
+        bolt_base[ob] = ob.location.copy()
+
+    # Materials for 3D labels & HUD
+    bg_mat = _emissive_mat('Explainer Dark Pill', (.03, .035, .045), strength=0.95)
+    txt_white = _emissive_mat('Explainer White Text', (1.0, 1.0, 1.0), strength=1.35)
+    txt_sub = _emissive_mat('Explainer Sub Text', (.82, .85, .90), strength=1.15)
+
+    # =========================================================================
+    # ESCENA 1 — HERO (0s - 8s): Slow 360° 3/4 orbit around complete wrench
+    # =========================================================================
+    orbit_r = 0.48
+    orbit_z = 0.21
+    orbit_steps = 16
+    for i in range(orbit_steps + 1):
+        t = i / orbit_steps
+        sec = 0.0 + 8.0 * t
+        ang = math.radians(-135.0) + TAU * t
+        _kf(cam_ob, 'location', f(sec), (orbit_r * cos(ang), orbit_r * sin(ang), orbit_z))
+        _kf(target_empty, 'location', f(sec), (-0.005, 0.0, 0.085))
+
+    # =========================================================================
+    # ESCENA 2 — PARTES / EXPLOTADO (8s - 28s): Sequential separation + 3D labels
+    # =========================================================================
+    # Camera moves smoothly to wide exploded framing
+    _kf(cam_ob, 'location', f(9.0), (-0.42, -0.56, 0.28))
+    _kf(target_empty, 'location', f(9.0), (0.015, 0.0, 0.105))
+    _kf(cam_ob, 'location', f(25.0), (-0.34, -0.60, 0.25))
+    _kf(target_empty, 'location', f(25.0), (0.015, 0.0, 0.105))
+
+    # Anchor all pivots at rest before Scene 2 starts
+    for piv, rest in [
+        (piv_cabezal_lh, Vector(drive_center)),
+        (piv_cabezal_rh, Vector(drive_center)),
+        (piv_cilindro, Vector((0, 0, 0))),
+        (piv_bloque, Vector((0, 0, 0))),
+        (piv_acoples, Vector((0, 0, 0))),
+    ]:
+        _kf(piv, 'location', f(0.0), rest)
+        _kf(piv, 'location', f(8.8), rest)
+
+    # 1. Cabezal / drive cuadrado outward (9.0s - 10.6s), 1s pause
+    _kf(piv_cabezal_lh, 'location', f(9.0), Vector(drive_center))
+    _kf(piv_cabezal_lh, 'location', f(10.6), Vector(drive_center) + Vector((0.0, -0.062, 0.0)))
+    _kf(piv_cabezal_lh, 'location', f(25.8), Vector(drive_center) + Vector((0.0, -0.062, 0.0)))
+    _kf(piv_cabezal_lh, 'location', f(27.8), Vector(drive_center))
+
+    _kf(piv_cabezal_rh, 'location', f(9.0), Vector(drive_center))
+    _kf(piv_cabezal_rh, 'location', f(10.6), Vector(drive_center) + Vector((0.0, 0.036, 0.0)))
+    _kf(piv_cabezal_rh, 'location', f(25.8), Vector(drive_center) + Vector((0.0, 0.036, 0.0)))
+    _kf(piv_cabezal_rh, 'location', f(27.8), Vector(drive_center))
+
+    # 2. Cilindro hidráulico backward (11.6s - 13.2s), 1s pause
+    _kf(piv_cilindro, 'location', f(11.6), Vector((0.0, 0.0, 0.0)))
+    _kf(piv_cilindro, 'location', f(13.2), Vector((0.068, 0.0, 0.0)))
+    _kf(piv_cilindro, 'location', f(25.8), Vector((0.068, 0.0, 0.0)))
+    _kf(piv_cilindro, 'location', f(27.8), Vector((0.0, 0.0, 0.0)))
+
+    # 3. Bloque de acoples upward (14.2s - 15.8s), 1s pause
+    _kf(piv_bloque, 'location', f(14.2), Vector((0.0, 0.0, 0.0)))
+    _kf(piv_bloque, 'location', f(15.8), Vector((0.0, 0.0, 0.042)))
+    _kf(piv_bloque, 'location', f(25.8), Vector((0.0, 0.0, 0.042)))
+    _kf(piv_bloque, 'location', f(27.8), Vector((0.0, 0.0, 0.0)))
+
+    # 4. Acoples upward-diagonal (16.8s - 18.4s), 1s pause
+    _kf(piv_acoples, 'location', f(16.8), Vector((0.0, 0.0, 0.0)))
+    _kf(piv_acoples, 'location', f(18.4), Vector((0.036, 0.0, 0.072)))
+    _kf(piv_acoples, 'location', f(25.8), Vector((0.036, 0.0, 0.072)))
+    _kf(piv_acoples, 'location', f(27.8), Vector((0.0, 0.0, 0.0)))
+
+    # 5. Tornillería outward laterally (19.4s - 21.0s)
+    for ob, base_loc in bolt_base.items():
+        if 'boot' in ob.name or 'hub' in ob.name:
+            delta = Vector((0.068, -0.022 if ob.name.startswith('LH') else (0.022 if ob.name.startswith('RH') else 0.0), 0.0))
+        elif 'swivel' in ob.name.lower() or 'manifold' in ob.name.lower():
+            delta = Vector((0.0, -0.020 if ob.name.startswith('LH') else (0.020 if ob.name.startswith('RH') else 0.0), 0.042))
+        else:
+            delta = Vector((0.0, -0.024 if ob.name.startswith('LH') else 0.024, 0.0))
+        _kf(ob, 'location', f(0.0), base_loc)
+        _kf(ob, 'location', f(19.4), base_loc)
+        _kf(ob, 'location', f(21.0), base_loc + delta)
+        _kf(ob, 'location', f(25.8), base_loc + delta)
+        _kf(ob, 'location', f(27.8), base_loc)
+        _set_bezier_ease(ob)
+
+    # 3D floating labels in Scene 2: CUERPO, CILINDRO, CABEZAL, ACOPLES, DRIVE
+    label_specs = [
+        ('CUERPO',   (-0.065, -0.055, 0.148), 9.2),
+        ('DRIVE',    (-0.073, -0.142, 0.005), 10.2),
+        ('CABEZAL',  (-0.118, -0.095, 0.062), 10.6),
+        ('CILINDRO', (0.148,  -0.055, 0.135), 12.8),
+        ('ACOPLES',  (0.062,  -0.045, 0.258), 18.0),
+    ]
+    for text, pos, t_show in label_specs:
+        lbl = _make_3d_label(text, text, pos, cam_ob, exp_col, bg_mat, txt_white, size=.0135)
+        _kf_vis(lbl, f(t_show), f(26.0), total_frames)
+        _kf(lbl, 'scale', f(t_show), (0.01, 0.01, 0.01))
+        _kf(lbl, 'scale', f(t_show + 0.5), (1.0, 1.0, 1.0))
+        _kf(lbl, 'scale', f(25.5), (1.0, 1.0, 1.0))
+        _kf(lbl, 'scale', f(26.0), (0.01, 0.01, 0.01))
+        _set_bezier_ease(lbl)
+
+    # =========================================================================
+    # ESCENA 3 — CÓMO FUNCIONA (28s - 55s): Side view + 3 hydraulic loops + Hex nut
+    # =========================================================================
+    _kf(cam_ob, 'location', f(28.5), (-0.03, -0.54, 0.082))
+    _kf(target_empty, 'location', f(28.5), (-0.015, 0.0, 0.078))
+    _kf(cam_ob, 'location', f(54.5), (-0.01, -0.54, 0.088))
+    _kf(target_empty, 'location', f(54.5), (-0.015, 0.0, 0.078))
+
+    nut_piv = _build_hex_nut_assembly(exp_col)
+    oil_arrow = _build_oil_flow_arrow(exp_col)
+    piston_ind = _build_piston_indicator(exp_col)
+    _kf_vis(nut_piv, f(28.5), f(54.8), total_frames)
+    _kf_vis(oil_arrow, f(29.2), f(54.5), total_frames)
+    _kf_vis(piston_ind, f(29.2), f(54.5), total_frames)
+
+    # HUD text for Scene 3
+    hud_s3 = _make_hud_banner(
+        'HowItWorks',
+        'PRESIÓN > PISTÓN > TRINQUETE > APRIETE PRECISO',
+        None, cam_ob, exp_col, bg_mat, txt_white, txt_sub, y_offset=-0.060
+    )
+    _kf_vis(hud_s3, f(28.8), f(54.8), total_frames)
+
+    # Initialize drive & nut rotation at 0°
+    _kf(piv_cabezal_lh, 'rotation_euler', f(0.0), (0.0, 0.0, 0.0))
+    _kf(piv_cabezal_lh, 'rotation_euler', f(29.8), (0.0, 0.0, 0.0))
+    _kf(nut_piv, 'rotation_euler', f(28.5), (0.0, 0.0, 0.0))
+    _kf(nut_piv, 'rotation_euler', f(29.8), (0.0, 0.0, 0.0))
+    _kf(piston_ind, 'location', f(29.2), (0.0, 0.0, 0.0))
+    _kf(oil_arrow, 'scale', f(29.2), (0.85, 0.85, 0.85))
+
+    # 3 full hydraulic tightening cycles (each 7.8s: 30.0..53.4s)
+    # Each power stroke advances piston, pulses oil arrow, and rotates drive + hex nut by +30°
+    # Return stroke retracts piston with ratchet click while hex nut stays locked!
+    for cycle in range(3):
+        t0 = 30.0 + cycle * 7.8
+        a_start = math.radians(30.0 * cycle)
+        a_end = math.radians(30.0 * (cycle + 1))
+
+        # Power stroke (t0 -> t0 + 3.4s): oil flows in, piston advances (-X), drive & nut turn 30°
+        _kf(piston_ind, 'location', f(t0), (0.0, 0.0, 0.0))
+        _kf(piston_ind, 'location', f(t0 + 3.4), (-0.028, 0.0, 0.0))
+        _kf(oil_arrow, 'scale', f(t0), (0.90, 0.90, 0.90))
+        _kf(oil_arrow, 'scale', f(t0 + 1.7), (1.12, 1.12, 1.12))
+        _kf(oil_arrow, 'scale', f(t0 + 3.4), (0.92, 0.92, 0.92))
+
+        _kf(piv_cabezal_lh, 'rotation_euler', f(t0), (0.0, a_start, 0.0))
+        _kf(piv_cabezal_lh, 'rotation_euler', f(t0 + 3.4), (0.0, a_end, 0.0))
+        _kf(nut_piv, 'rotation_euler', f(t0), (0.0, a_start, 0.0))
+        _kf(nut_piv, 'rotation_euler', f(t0 + 3.4), (0.0, a_end, 0.0))
+
+        # Hold peak torque (0.5s)
+        _kf(piston_ind, 'location', f(t0 + 3.9), (-0.028, 0.0, 0.0))
+        _kf(piv_cabezal_lh, 'rotation_euler', f(t0 + 3.9), (0.0, a_end, 0.0))
+        _kf(nut_piv, 'rotation_euler', f(t0 + 3.9), (0.0, a_end, 0.0))
+
+        # Return stroke (t0 + 3.9s -> t0 + 6.9s): piston retracts, ratchet clicks, nut stays locked!
+        _kf(piston_ind, 'location', f(t0 + 6.9), (0.0, 0.0, 0.0))
+        _kf(oil_arrow, 'scale', f(t0 + 5.4), (0.65, 0.65, 0.65))
+        _kf(oil_arrow, 'scale', f(t0 + 6.9), (0.85, 0.85, 0.85))
+        # Subtle ratchet click pulse on drive without moving the locked hex nut
+        _kf(piv_cabezal_lh, 'rotation_euler', f(t0 + 5.3), (0.0, a_end - math.radians(2.0), 0.0))
+        _kf(piv_cabezal_lh, 'rotation_euler', f(t0 + 5.7), (0.0, a_end, 0.0))
+        _kf(piv_cabezal_lh, 'rotation_euler', f(t0 + 7.4), (0.0, a_end, 0.0))
+        _kf(nut_piv, 'rotation_euler', f(t0 + 7.4), (0.0, a_end, 0.0))
+
+    # Reset drive rotation smoothly after Scene 3
+    _kf(piv_cabezal_lh, 'rotation_euler', f(55.0), (0.0, 0.0, 0.0))
+
+    # =========================================================================
+    # ESCENA 4 — APLICACIONES (55s - 68s): 4 dynamic shots (~3.25s each) + HUD
+    # =========================================================================
+    app_shots = [
+        ('MINERÍA', 'Chancadores, molinos y correas',
+         55.0, 58.25, (-0.36, -0.34, 0.14), (-0.28, -0.32, 0.18), (-0.01, 0.0, 0.080)),
+        ('ENERGÍA', 'Torres eólicas y estructuras',
+         58.25, 61.5, (-0.18, -0.44, 0.36), (0.14, -0.42, 0.32), (0.00, 0.0, 0.085)),
+        ('PETRÓLEO Y GAS', 'Bridas y tuberías',
+         61.5, 64.75, (-0.24, -0.26, 0.25), (0.10, -0.28, 0.24), (0.00, 0.0, 0.135)),
+        ('INDUSTRIA', 'Plantas y montaje pesado',
+         64.75, 68.0, (0.36, -0.36, 0.20), (0.28, -0.40, 0.16), (0.01, 0.0, 0.075)),
+    ]
+    for idx, (title, sub, t_a, t_b, p0, p1, tgt) in enumerate(app_shots):
+        _kf(cam_ob, 'location', f(t_a), p0)
+        _kf(cam_ob, 'location', f(t_b - 0.15), p1)
+        _kf(target_empty, 'location', f(t_a), tgt)
+        _kf(target_empty, 'location', f(t_b - 0.15), tgt)
+        hud = _make_hud_banner(f'App_{idx}', title, sub, cam_ob, exp_col, bg_mat, txt_white, txt_sub, y_offset=-0.056)
+        _kf_vis(hud, f(t_a), f(t_b - 0.1), total_frames)
+
+    # =========================================================================
+    # ESCENA 5 — CIERRE (68s - 75s): Slow hero orbit + large Si TORC logo + tagline
+    # =========================================================================
+    close_steps = 10
+    for i in range(close_steps + 1):
+        t = i / close_steps
+        sec = 68.0 + 7.0 * t
+        ang = math.radians(-145.0) + math.radians(55.0) * t
+        _kf(cam_ob, 'location', f(sec), (0.48 * cos(ang), 0.48 * sin(ang), 0.20))
+        _kf(target_empty, 'location', f(sec), (-0.005, 0.0, 0.115))
+
+    # Large closing Si TORC logo card in upper 4:5 frame (at z = -0.22 m, cleanly in front of wrench)
+    logo_mat, logo_aspect = make_logo_material()
+    cw = 0.088
+    ch = cw / logo_aspect
+    logo_card = patch(
+        'Closing_SiTORC_Logo',
+        lambda u, v: ((u - 0.5) * cw, (v - 0.5) * ch, 0.0),
+        uniform(1), uniform(1), logo_mat, 'Explainer', normal=(0, 0, 1), tex=True
+    )
+    for ray in ('shadow', 'diffuse', 'glossy', 'transmission', 'volume_scatter'):
+        setattr(logo_card, 'visible_' + ray, False)
+    logo_card.parent = cam_ob
+    logo_card.location = (0.0, 0.056, -0.22)
+    _kf_vis(logo_card, f(68.4), total_frames, total_frames)
+    _kf(logo_card, 'scale', f(68.4), (0.01, 0.01, 0.01))
+    _kf(logo_card, 'scale', f(69.3), (1.0, 1.0, 1.0))
+    _set_bezier_ease(logo_card)
+
+    hud_close = _make_hud_banner(
+        'Closing',
+        'SITORC - ALWAYS SOLUTIONS',
+        None, cam_ob, exp_col, bg_mat, txt_white, txt_sub, y_offset=-0.060
+    )
+    _kf_vis(hud_close, f(68.8), total_frames, total_frames)
+
+    # Apply smooth Bézier ease-in/out to all animated rigs
+    for animated in (cam_ob, target_empty, piv_cabezal_lh, piv_cabezal_rh,
+                     piv_cilindro, piv_bloque, piv_acoples, nut_piv, piston_ind, oil_arrow):
+        _set_bezier_ease(animated)
+
+    # Configure scene timeline & 4:5 MP4 video output
+    sc.frame_start = frame_range[0] if frame_range else 1
+    sc.frame_end = frame_range[1] if frame_range else total_frames
+    sc.frame_step = 1
+    sc.render.fps = fps
+    sc.render.fps_base = 1.0
+    sc.render.resolution_x = res_x
+    sc.render.resolution_y = res_y
+    sc.render.resolution_percentage = 100
+
+    # Keep studio lighting identical to stills; tune Cycles samples for preview vs final
+    if sc.render.engine == 'CYCLES':
+        sc.cycles.samples = 48 if is_final else 6
+        sc.cycles.use_adaptive_sampling = True
+        sc.cycles.adaptive_min_samples = min(4, sc.cycles.samples)
+        sc.cycles.adaptive_threshold = 0.04 if is_final else 0.08
+        sc.cycles.max_bounces = 6 if is_final else 3
+        sc.cycles.diffuse_bounces = 3 if is_final else 1
+        sc.cycles.glossy_bounces = 4 if is_final else 2
+        sc.render.use_persistent_data = True
+    else:
+        sc.eevee.taa_render_samples = 32 if is_final else 8
+
+    # Output path: <repo>/output/explainer/tool_explainer.mp4
+    if out_path is None:
+        base_dir = Path(__file__).resolve().parent if '__file__' in globals() else Path.cwd()
+        mp4_path = base_dir / 'output' / 'explainer' / 'tool_explainer.mp4'
+    else:
+        mp4_path = Path(out_path)
+    mp4_path.parent.mkdir(parents=True, exist_ok=True)
+
+    sc.render.image_settings.file_format = 'FFMPEG'
+    sc.render.ffmpeg.format = 'MPEG4'
+    sc.render.ffmpeg.codec = 'H264'
+    sc.render.ffmpeg.constant_rate_factor = 'HIGH' if is_final else 'MEDIUM'
+    sc.render.ffmpeg.ffmpeg_preset = 'GOOD' if is_final else 'REALTIME'
+    sc.render.filepath = str(mp4_path)
+
+    print(f'Explainer video configured: {res_x}x{res_y} @ {fps}fps '
+          f'({sc.frame_start}..{sc.frame_end} / {total_frames} frames) -> {mp4_path}', flush=True)
+
+    if render:
+        render_to_disk(sc, mp4_path, animation=True)
+    return mp4_path
+
+
 def build():
     global LIVERY
     parser = argparse.ArgumentParser()
@@ -1535,6 +2130,14 @@ def build():
                         help='override PARAMS[SHOW_BRANDING] to False')
     parser.add_argument('--exploded', action='store_true',
                         help='override PARAMS[EXPLODED] to True')
+    parser.add_argument('--explainer', action='store_true',
+                        help='build and render the 75-second 4:5 explainer video')
+    parser.add_argument('--explainer-quality', choices=('preview', 'final'), default='preview',
+                        help='preview (720x900 @ 12fps) or final (1080x1350 @ 24fps)')
+    parser.add_argument('--explainer-out', default=None,
+                        help='custom output MP4 path (default: output/explainer/tool_explainer.mp4)')
+    parser.add_argument('--explainer-frames', default=None,
+                        help='optional frame range A-B for partial test render')
     argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
     args = parser.parse_args(argv)
 
@@ -1574,6 +2177,25 @@ def build():
 
     studio(args)
     cameras()
+
+    if args.explainer:
+        fr = None
+        if args.explainer_frames:
+            a, b = map(int, args.explainer_frames.split('-'))
+            fr = (a, b)
+        quality = 'final' if (args.final or args.explainer_quality == 'final') else 'preview'
+        opt('explainer video', build_explainer_video, quality=quality,
+            out_path=args.explainer_out, render=True, frame_range=fr)
+        if not args.skip_save:
+            bpy.ops.file.pack_all()
+            bpy.ops.wm.save_as_mainfile(filepath=str(out / 'tool_explainer.blend'))
+        if FAILURES:
+            print('\nFailures during explainer build:', flush=True)
+            for label, msg in FAILURES:
+                print(f'  {label} — {msg}', flush=True)
+        else:
+            print('Completed hydraulic torque wrench explainer video.', flush=True)
+        return
 
     if PARAMS.get('EXPLODED', False):
         opt('exploded view', apply_exploded_view)
