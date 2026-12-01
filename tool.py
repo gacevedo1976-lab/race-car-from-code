@@ -35,6 +35,12 @@ from mathutils import Vector, Matrix
 # Livery when pasted into Blender: 'sitorc', 'titanium', or 'safety'
 PASTE_LIVERY = 'sitorc'
 
+# User-editable parameters
+PARAMS = {
+    'LOGO_PATH': 'assets/logo_sitorc.png',
+    'LOGO_SCALE': 1.0,
+}
+
 TAU = 2.0 * pi
 GROUPS = ('Housing', 'ReactionArm', 'Drive', 'Hydraulics', 'Hardware', 'Livery')
 COL, MAT, FAILURES = {}, {}, []
@@ -1074,66 +1080,63 @@ def draw_text(img, text, x0, y0, scale, color, spacing=1):
         cx += int((5 + spacing) * scale)
 
 
+def resolve_logo_path():
+    raw = Path(PARAMS['LOGO_PATH'])
+    if raw.is_absolute() and raw.is_file():
+        return raw
+    candidates = []
+    if '__file__' in globals():
+        candidates.append(Path(__file__).resolve().parent / raw)
+    candidates.append(Path.cwd() / raw)
+    for c in candidates:
+        if c.is_file():
+            return c
+    raise FileNotFoundError(f"Logo image not found: {PARAMS['LOGO_PATH']}")
+
+
 def make_logo_material():
-    """Procedural Si TORC / ALWAYS SOLUTIONS brand badge material."""
-    H, W = 256, 512
-    img = np.zeros((H, W, 4), dtype=np.float32)
+    """Load the official Si TORC PNG with true alpha transparency via Transparent BSDF."""
+    logo_path = resolve_logo_path()
+    im = bpy.data.images.load(str(logo_path), check_existing=True)
+    im.colorspace_settings.name = 'sRGB'
+    im.alpha_mode = 'STRAIGHT'
+    try:
+        im.pack()
+    except Exception:
+        pass
 
-    yy, xx = np.mgrid[:H, :W].astype(np.float32)
-    silver = np.array([0.82, 0.84, 0.86, 1.0], dtype=np.float32)
-    red = np.array([0.78, 0.06, 0.07, 1.0], dtype=np.float32)
-    white = np.array([0.96, 0.96, 0.97, 1.0], dtype=np.float32)
-
-    # Stylized silver "S" emblem on the left (two stacked circular arcs with hex centers)
-    def ring(cx, cy, r_in, r_out, a_min, a_max):
-        dx, dy = xx - cx, yy - cy
-        r = np.sqrt(dx * dx + dy * dy)
-        ang = np.arctan2(dy, dx)
-        if a_min <= a_max:
-            amask = (ang >= a_min) & (ang <= a_max)
-        else:
-            amask = (ang >= a_min) | (ang <= a_max)
-        return (r >= r_in) & (r <= r_out) & amask
-
-    s_mask = (
-        ring(96, 86, 20, 44, 0.55 * pi, 2.05 * pi - TAU) |
-        ring(96, 86, 20, 44, -pi, 0.15) |
-        ring(96, 86, 20, 44, 0.55 * pi, pi) |
-        ring(96, 152, 20, 44, -0.55 * pi, 0.85 * pi)
-    )
-    img[s_mask] = silver
-
-    # Outer curved "i" arc to the right of the S
-    i_arc = ring(118, 128, 48, 62, -0.35 * pi, 0.35 * pi)
-    img[i_arc] = silver
-    # Small dot above the i-arc
-    dot = ((xx - 156) ** 2 + (yy - 72) ** 2) <= 11 ** 2
-    img[dot] = silver
-
-    # Red rectangle behind "TORC"
-    img[80:166, 198:480] = red
-    # Bold white "TORC" text inside the red rectangle
-    draw_text(img, 'TORC', 214, 93, scale=8.5, color=white, spacing=1.6)
-
-    # White bar + "ALWAYS SOLUTIONS" caption below
-    draw_text(img, 'ALWAYS SOLUTIONS', 202, 178, scale=2.7, color=white, spacing=1.2)
-
-    im = make_image('SiTORC_Logo', img, 'sRGB')
-    m = bpy.data.materials.new('SiTORC Badge')
+    m = bpy.data.materials.new('SiTORC Logo Decal')
     m.use_nodes = True
-    m.blend_method = 'BLEND' if hasattr(m, 'blend_method') else 'HASHED'
+    if hasattr(m, 'blend_method'):
+        m.blend_method = 'BLEND'
+    if hasattr(m, 'shadow_method'):
+        m.shadow_method = 'NONE'
     nt = m.node_tree
-    p = nt.nodes.get('Principled BSDF')
-    set_input(p, 'Metallic', .25)
-    set_input(p, 'Roughness', .28)
-    set_input(p, 'Coat Weight', .30)
+    nt.nodes.clear()
+
+    out = nt.nodes.new('ShaderNodeOutputMaterial')
+    mix = nt.nodes.new('ShaderNodeMixShader')
+    transp = nt.nodes.new('ShaderNodeBsdfTransparent')
+    bsdf = nt.nodes.new('ShaderNodeBsdfPrincipled')
+    set_input(bsdf, 'Metallic', 0.0)
+    set_input(bsdf, 'Roughness', .30)
+    set_input(bsdf, 'Coat Weight', .15)
+    set_input(bsdf, 'Specular IOR Level', .35)
+
     tex = nt.nodes.new('ShaderNodeTexImage')
     tex.image = im
     tex.extension = 'CLIP'
-    nt.links.new(tex.outputs['Color'], p.inputs['Base Color'])
-    nt.links.new(tex.outputs['Alpha'], p.inputs['Alpha'])
-    MAT['SiTORC Badge'] = m
-    return m
+    tex.interpolation = 'Linear'
+
+    nt.links.new(tex.outputs['Color'], bsdf.inputs['Base Color'])
+    nt.links.new(tex.outputs['Alpha'], mix.inputs['Fac'])
+    nt.links.new(transp.outputs['BSDF'], mix.inputs[1])
+    nt.links.new(bsdf.outputs['BSDF'], mix.inputs[2])
+    nt.links.new(mix.outputs['Shader'], out.inputs['Surface'])
+
+    MAT['SiTORC Logo Decal'] = m
+    aspect = (im.size[0] / im.size[1]) if im.size[1] > 0 else 1.8858
+    return m, aspect
 
 
 def make_nameplate_material():
@@ -1215,17 +1218,24 @@ def make_nameplate_material():
 def build_livery():
     opt('red S-curve inlay', build_red_scurve)
 
-    # Si TORC logo on both LH (-Y) and RH (+Y) housing faces
-    logo_mat = make_logo_material()
+    # Si TORC PNG decal on both LH (-Y) and RH (+Y) housing faces, 0.2 mm off surface
+    logo_mat, logo_aspect = make_logo_material()
+    logo_w = 0.047 * PARAMS['LOGO_SCALE']
+    logo_h = logo_w / logo_aspect
+    logo_cx, logo_cz = -0.0505, 0.1060
     for s, tag in ((-1, 'LH'), (1, 'RH')):
-        y_pos = s * 0.0324
-        # On LH (-Y) looking from -Y, +X is to the right; on RH (+Y) looking from +Y, -X is to the right
+        y_pos = s * (0.0320 + 0.0002)  # 0.2 mm outside the housing side face
+        # Same left-to-right reading orientation on both sides (not mirrored):
+        # Viewing LH (-Y): left is -X, right is +X. Viewing RH (+Y): left is +X, right is -X.
         def logo_fn(u, v, sign=s, yp=y_pos):
-            x = lerp(-0.078, -0.028, u) if sign < 0 else lerp(-0.028, -0.078, u)
-            z = lerp(0.091, 0.116, v)
+            dx = (u - 0.5) * logo_w
+            x = (logo_cx + dx) if sign < 0 else (logo_cx - dx)
+            z = logo_cz + (v - 0.5) * logo_h
             return (x, yp, z)
-        patch(f'{tag} SiTORC logo', logo_fn, uniform(4), uniform(2), logo_mat, 'Livery',
-              normal=(0, s, 0), tex=True)
+        ob = patch(f'{tag} SiTORC logo decal', logo_fn, uniform(1), uniform(1),
+                   logo_mat, 'Livery', normal=(0, s, 0), tex=True)
+        for ray in ('shadow', 'diffuse', 'glossy', 'transmission', 'volume_scatter'):
+            setattr(ob, 'visible_' + ray, False)
 
     # Curved front torque-chart nameplate on the rounded nose (matching WrenchTorqueMXTA.jpeg)
     plate_mat = make_nameplate_material()
@@ -1412,6 +1422,10 @@ def cameras():
     camera('front', (-0.85, 0.0, 0.090), (0.0, 0.0, 0.090), ortho_scale=0.25)
     # Rear 3/4 beauty angle
     camera('rear34', (0.36, -0.34, 0.21), (0.005, 0.0, 0.082), lens=75)
+    # Close-up logo verification cameras
+    camera('hero_logo', (-0.155, -0.175, 0.142), (-0.050, -0.032, 0.102), lens=85)
+    camera('left_logo', (-0.052, -0.45, 0.103), (-0.052, 0.0, 0.103), ortho_scale=0.105)
+    camera('right_logo', (-0.052, 0.45, 0.103), (-0.052, 0.0, 0.103), ortho_scale=0.105)
     # Turntable camera
     camera('turntable', (-0.38, -0.38, 0.22), target, lens=72)
 
