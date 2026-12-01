@@ -37,12 +37,14 @@ PASTE_LIVERY = 'sitorc'
 
 # User-editable parameters
 PARAMS = {
+    'SHOW_BRANDING': True,
     'LOGO_PATH': 'assets/logo_sitorc.png',
     'LOGO_SCALE': 1.0,
+    'EXPLODED': False,
 }
 
 TAU = 2.0 * pi
-GROUPS = ('Housing', 'ReactionArm', 'Drive', 'Hydraulics', 'Hardware', 'Livery')
+GROUPS = ('Cuerpo', 'Cilindro', 'Cabezal', 'Acoples', 'Tornilleria', 'Branding')
 COL, MAT, FAILURES = {}, {}, []
 CAMERAS = {}
 MESH_CACHE = {}
@@ -152,7 +154,7 @@ def initialize():
         clear_file()
     else:
         bpy.ops.wm.read_factory_settings(use_empty=True)
-    for name in GROUPS + ('Studio', 'Cameras'):
+    for name in GROUPS + ('Studio', 'Camaras'):
         c = bpy.data.collections.new(name)
         bpy.context.scene.collection.children.link(c)
         COL[name] = c
@@ -516,7 +518,7 @@ def patch(name, fn, us, vs, material, group, normal=None, thick=0.0, tex=False):
     return solid(ob, thick) if thick else ob
 
 
-def socket_bolt(name, pos, axis, r=.0052, recessed=True, group='Hardware'):
+def socket_bolt(name, pos, axis, r=.0052, recessed=True, group='Tornilleria'):
     """Detailed M6/M8 black-oxide socket head cap screw with optional counterbore pocket."""
     key = ('shcs', round(r, 5), recessed)
     if key not in MESH_CACHE:
@@ -604,7 +606,7 @@ def housing_profile():
 def build_housing():
     # Main drive head body (width 64 mm, y in [-0.032, +0.032])
     prof = housing_profile()
-    extrude_xz('Main drive housing', prof, -0.032, 0.032, BODY, 'Housing', bevel_w=.0045, segs=5)
+    extrude_xz('Main drive housing', prof, -0.032, 0.032, BODY, 'Cuerpo', bevel_w=.0045, segs=5)
 
     # Anti-reverse pawl / release shroud boss on lower-rear corner (both sides)
     shroud_prof = [
@@ -619,7 +621,7 @@ def build_housing():
         y_in = s * 0.0305
         y_out = s * 0.0342
         extrude_xz(f'{tag} pawl shroud boss', shroud_prof,
-                   min(y_in, y_out), max(y_in, y_out), COLLAR, 'Housing', bevel_w=.0014, segs=3)
+                   min(y_in, y_out), max(y_in, y_out), COLLAR, 'Cuerpo', bevel_w=.0014, segs=3)
 
     # Rear stepped cylindrical spline collar connecting main body to reaction arm
     collar_axis = (1.0, 0.0, 0.0)
@@ -634,7 +636,7 @@ def build_housing():
         (0.0342, 0.0145),
         (0.0325, 0.0160),
     ]
-    lathe('Spline collar', collar_prof, collar_origin, collar_axis, COLLAR, 'Housing', n=64)
+    lathe('Spline collar', collar_prof, collar_origin, collar_axis, COLLAR, 'Cuerpo', n=64)
 
 
 # ---------------------------------------------------------------------------
@@ -723,7 +725,7 @@ def build_reaction_arm():
             j = (i + 1) % n
             fs.append((a0 + i, b0 + i, b0 + j, a0 + j))
 
-    arm = mesh('Reaction arm body', vs, fs, BODY, 'ReactionArm', smooth=True)
+    arm = mesh('Reaction arm body', vs, fs, BODY, 'Cilindro', smooth=True)
     bevel(arm, .0025, 4)
 
     # Red anodised reaction boot / foot pad (z = 0.002..0.0225)
@@ -733,7 +735,7 @@ def build_reaction_arm():
         (0.1112, 0.0222),
         (0.0545, 0.0222),
     ]
-    extrude_xz('Reaction boot red', boot_prof, -0.0278, 0.0278, ACCENT, 'ReactionArm',
+    extrude_xz('Reaction boot red', boot_prof, -0.0278, 0.0278, ACCENT, 'Cilindro',
                bevel_w=.0016, segs=3)
 
     # Thin black wear sole beneath the red boot (resting cleanly on z = 0.000)
@@ -743,7 +745,7 @@ def build_reaction_arm():
         (0.1145, 0.0022),
         (0.0550, 0.0022),
     ]
-    extrude_xz('Reaction boot sole', sole_prof, -0.0272, 0.0272, BOOT_SOLE, 'ReactionArm',
+    extrude_xz('Reaction boot sole', sole_prof, -0.0272, 0.0272, BOOT_SOLE, 'Cilindro',
                bevel_w=.0005, segs=2)
 
 
@@ -773,39 +775,39 @@ def build_square_drive():
     lathe('LH drive retaining ring',
           [(0.0225, 0.0), (0.0268, 0.0), (0.0268, 0.0022), (0.0258, 0.0030),
            (0.0228, 0.0030), (0.0225, 0.0022)],
-          (cx, -0.0315, cz), (0.0, -1.0, 0.0), DRIVE_DARK, 'Drive', n=64, cap_ends=False)
+          (cx, -0.0315, cz), (0.0, -1.0, 0.0), DRIVE_DARK, 'Cabezal', n=64, cap_ends=False)
 
     # Stepped bronze circular drive hub / bushing on LH (-Y) side
     lathe('LH bronze drive hub',
           [(0.0230, 0.0), (0.0230, 0.0048), (0.0218, 0.0062),
            (0.0185, 0.0062), (0.0185, 0.0040)],
-          (cx, -0.0315, cz), (0.0, -1.0, 0.0), DRIVE_BRONZE, 'Drive', n=64, cap_ends=True)
+          (cx, -0.0315, cz), (0.0, -1.0, 0.0), DRIVE_BRONZE, 'Cabezal', n=64, cap_ends=True)
 
     # Protruding bronze square drive anvil (31 mm flat-to-flat, rounded machined corners)
     sq = rounded_square_pts(cx, cz, half_size=0.0162, corner_r=0.0052, n_corner=8)
-    extrude_xz('Square drive anvil', sq, -0.0675, -0.0360, DRIVE_BRONZE, 'Drive',
+    extrude_xz('Square drive anvil', sq, -0.0675, -0.0360, DRIVE_BRONZE, 'Cabezal',
                bevel_w=.0022, segs=4)
 
     # Central blind retaining bore flush/recessed in the front face of the square drive
     cylinder('Drive center bore', (cx, -0.0676, cz), (cx, -0.0600, cz),
-             .0030, BOLT_RECESS, 'Drive', n=32)
+             .0030, BOLT_RECESS, 'Cabezal', n=32)
 
     # Cross-hole for socket locking pin flush on the top flat of the square drive
     cylinder('Drive locking pin hole', (cx, -0.052, cz + 0.0163), (cx, -0.052, cz + 0.0100),
-             .0028, BOLT_RECESS, 'Drive', n=24)
+             .0028, BOLT_RECESS, 'Cabezal', n=24)
 
     # Opposite side (+Y) stepped drive retainer cap & push-through release button
     lathe('RH drive retaining ring',
           [(0.0225, 0.0), (0.0268, 0.0), (0.0268, 0.0022), (0.0258, 0.0030),
            (0.0228, 0.0030), (0.0225, 0.0022)],
-          (cx, 0.0315, cz), (0.0, 1.0, 0.0), DRIVE_DARK, 'Drive', n=64, cap_ends=False)
+          (cx, 0.0315, cz), (0.0, 1.0, 0.0), DRIVE_DARK, 'Cabezal', n=64, cap_ends=False)
     lathe('RH bronze retainer bushing',
           [(0.0226, 0.0), (0.0226, 0.0050), (0.0205, 0.0068),
            (0.0125, 0.0068), (0.0115, 0.0055)],
-          (cx, 0.0315, cz), (0.0, 1.0, 0.0), DRIVE_BRONZE, 'Drive', n=64, cap_ends=True)
+          (cx, 0.0315, cz), (0.0, 1.0, 0.0), DRIVE_BRONZE, 'Cabezal', n=64, cap_ends=True)
     lathe('RH release button',
           [(0.0108, 0.0), (0.0108, 0.0022), (0.0096, 0.0034), (0.0001, 0.0036)],
-          (cx, 0.0368, cz), (0.0, 1.0, 0.0), DRIVE_DARK, 'Drive', n=40, cap_ends=True)
+          (cx, 0.0368, cz), (0.0, 1.0, 0.0), DRIVE_DARK, 'Cabezal', n=40, cap_ends=True)
 
 
 # ---------------------------------------------------------------------------
@@ -823,40 +825,40 @@ def build_coupler(tag, y_off):
         return origin + axis * u
 
     # 1. Dark port collar
-    cylinder(f'{tag} port boss', pt(0.0), pt(0.0045), .0084, COLLAR, 'Hydraulics', n=28)
+    cylinder(f'{tag} port boss', pt(0.0), pt(0.0045), .0084, COLLAR, 'Acoples', n=28)
 
     # 2. Red tether anchor collar ring
     lathe(f'{tag} tether ring',
           [(0.0085, 0.0), (0.0112, 0.0), (0.0112, 0.0026), (0.0085, 0.0026)],
-          pt(0.0030), axis, CAP_RED, 'Hydraulics', n=32, cap_ends=False)
+          pt(0.0030), axis, CAP_RED, 'Acoples', n=32, cap_ends=False)
 
     # 3. Brass hex adapter fitting
-    hex_prism(f'{tag} brass hex adapter', pt(0.0045), axis, .0090, .0115, BRASS, 'Hydraulics')
-    cylinder(f'{tag} brass neck', pt(0.0155), pt(0.0185), .0080, BRASS, 'Hydraulics', n=28)
+    hex_prism(f'{tag} brass hex adapter', pt(0.0045), axis, .0090, .0115, BRASS, 'Acoples')
+    cylinder(f'{tag} brass neck', pt(0.0155), pt(0.0185), .0080, BRASS, 'Acoples', n=28)
 
     # 4. Machined chrome/stainless coupler body & hex flats
-    hex_prism(f'{tag} coupler hex body', pt(0.0185), axis, .0102, .0145, CHROME, 'Hydraulics')
+    hex_prism(f'{tag} coupler hex body', pt(0.0185), axis, .0102, .0145, CHROME, 'Acoples')
     lathe(f'{tag} coupler shoulder',
           [(0.0098, 0.0), (0.0112, 0.001), (0.0112, 0.0045), (0.0096, 0.0052)],
-          pt(0.0325), axis, CHROME, 'Hydraulics', n=40)
+          pt(0.0325), axis, CHROME, 'Acoples', n=40)
 
     # 5. Knurled sliding locking sleeve (with real micro-flutes + diamond bump)
     lathe(f'{tag} knurled sleeve',
           [(0.0108, 0.0), (0.0119, 0.0012), (0.0119, 0.0205), (0.0108, 0.0218)],
-          pt(0.0365), axis, KNURL, 'Hydraulics', n=48)
+          pt(0.0365), axis, KNURL, 'Acoples', n=48)
     # Subtle circumferential relief groove on the chrome sleeve
     lathe(f'{tag} sleeve groove',
           [(0.0114, 0.0), (0.0114, 0.0016)],
-          pt(0.0350), axis, DRIVE_DARK, 'Hydraulics', n=36, cap_ends=False)
+          pt(0.0350), axis, DRIVE_DARK, 'Acoples', n=36, cap_ends=False)
 
     # 6. Front chrome nose ring
-    cylinder(f'{tag} coupler nose', pt(0.0580), pt(0.0620), .0102, CHROME, 'Hydraulics', n=36)
+    cylinder(f'{tag} coupler nose', pt(0.0580), pt(0.0620), .0102, CHROME, 'Acoples', n=36)
 
     # 7. Red molded plastic dust cap with axial grip ribs
     lathe(f'{tag} red dust cap',
           [(0.0110, 0.0), (0.0124, 0.0014), (0.0124, 0.0155),
            (0.0112, 0.0172), (0.0095, 0.0178), (0.0001, 0.0180)],
-          pt(0.0600), axis, CAP_RED, 'Hydraulics', n=44, cap_ends=True)
+          pt(0.0600), axis, CAP_RED, 'Acoples', n=44, cap_ends=True)
 
     # Axial grip ribs around the red dust cap
     ref_u = Vector((0.0, 1.0, 0.0))
@@ -866,7 +868,7 @@ def build_coupler(tag, y_off):
         rad_dir = ref_u * cos(ang) + ref_v * sin(ang)
         p_a = pt(0.0625) + rad_dir * 0.0122
         p_b = pt(0.0750) + rad_dir * 0.0122
-        cylinder(f'{tag} cap rib {k}', p_a, p_b, .0010, CAP_RED, 'Hydraulics', n=10)
+        cylinder(f'{tag} cap rib {k}', p_a, p_b, .0010, CAP_RED, 'Acoples', n=10)
 
     # 8. Red flexible tether loop / lanyard drooping gracefully beneath the coupler
     side_sign = -1.0 if y_off < 0 else 1.0
@@ -879,7 +881,7 @@ def build_coupler(tag, y_off):
         u = 1.0 - t
         q = (u ** 3) * p_start + 3 * (u ** 2) * t * c1 + 3 * u * (t ** 2) * c2 + (t ** 3) * p_end
         lanyard_pts.append(q)
-    tube(f'{tag} red tether lanyard', lanyard_pts, .00155, CAP_RED, 'Hydraulics', sides=14)
+    tube(f'{tag} red tether lanyard', lanyard_pts, .00155, CAP_RED, 'Acoples', sides=14)
 
 
 def build_hydraulics():
@@ -890,7 +892,7 @@ def build_hydraulics():
           [(0.0205, 0.000), (0.0205, 0.0038), (0.0185, 0.0048),
            (0.0176, 0.0052), (0.0176, 0.0085), (0.0190, 0.0095),
            (0.0190, 0.0118), (0.0160, 0.0125)],
-          (sx, 0.0, 0.1250), (0.0, 0.0, 1.0), BODY, 'Hydraulics', n=56)
+          (sx, 0.0, 0.1250), (0.0, 0.0, 1.0), BODY, 'Acoples', n=56)
 
     # Swivel yoke / clevis cheeks rising from the base collar
     yoke_prof = [
@@ -900,16 +902,16 @@ def build_hydraulics():
     ]
     for a in seq(0.0, pi, 14):
         yoke_prof.append((sx + 0.0125 * cos(a), 0.1510 + 0.0115 * sin(a)))
-    extrude_xz('Swivel clevis block', yoke_prof, -0.0115, 0.0115, BODY, 'Hydraulics',
+    extrude_xz('Swivel clevis block', yoke_prof, -0.0115, 0.0115, BODY, 'Acoples',
                bevel_w=.0018, segs=3)
 
     # Horizontal 180-degree pivot barrel & side ears
     cylinder('Swivel pivot barrel', (sx, -0.0245, 0.1495), (sx, 0.0245, 0.1495),
-             .0108, COLLAR, 'Hydraulics', n=40, chamfer=.0015)
+             .0108, COLLAR, 'Acoples', n=40, chamfer=.0015)
 
     # Rectangular manifold extension block carrying the two hydraulic ports
     box('Hydraulic manifold block', (-0.019, 0.0, 0.1490), (0.036, 0.048, 0.0225),
-        BODY, 'Hydraulics', r=.0022, segs=3)
+        BODY, 'Acoples', r=.0022, segs=3)
 
     # Twin parallel quick-disconnect couplers (LH and RH)
     for tag, y_off in (('LH', -0.0156), ('RH', 0.0156)):
@@ -1019,7 +1021,7 @@ def build_red_scurve():
         y0 = s * 0.0314
         y1 = s * 0.0326
         extrude_xz(f'{tag} red S-curve inlay', ribbon, min(y0, y1), max(y0, y1),
-                   ACCENT, 'Livery', bevel_w=.0004, segs=2)
+                   ACCENT, 'Cuerpo', bevel_w=.0004, segs=2)
 
 
 # --- Simple crisp 5x7 vector-raster font for self-contained procedural decals ---
@@ -1216,26 +1218,8 @@ def make_nameplate_material():
 
 
 def build_livery():
+    # Red S-curve stripe and front torque-chart nameplate stay in Cuerpo
     opt('red S-curve inlay', build_red_scurve)
-
-    # Si TORC PNG decal on both LH (-Y) and RH (+Y) housing faces, 0.2 mm off surface
-    logo_mat, logo_aspect = make_logo_material()
-    logo_w = 0.047 * PARAMS['LOGO_SCALE']
-    logo_h = logo_w / logo_aspect
-    logo_cx, logo_cz = -0.0505, 0.1060
-    for s, tag in ((-1, 'LH'), (1, 'RH')):
-        y_pos = s * (0.0320 + 0.0002)  # 0.2 mm outside the housing side face
-        # Same left-to-right reading orientation on both sides (not mirrored):
-        # Viewing LH (-Y): left is -X, right is +X. Viewing RH (+Y): left is +X, right is -X.
-        def logo_fn(u, v, sign=s, yp=y_pos):
-            dx = (u - 0.5) * logo_w
-            x = (logo_cx + dx) if sign < 0 else (logo_cx - dx)
-            z = logo_cz + (v - 0.5) * logo_h
-            return (x, yp, z)
-        ob = patch(f'{tag} SiTORC logo decal', logo_fn, uniform(1), uniform(1),
-                   logo_mat, 'Livery', normal=(0, s, 0), tex=True)
-        for ray in ('shadow', 'diffuse', 'glossy', 'transmission', 'volume_scatter'):
-            setattr(ob, 'visible_' + ray, False)
 
     # Curved front torque-chart nameplate on the rounded nose (matching WrenchTorqueMXTA.jpeg)
     plate_mat = make_nameplate_material()
@@ -1250,7 +1234,7 @@ def build_livery():
         y = lerp(0.020, -0.020, u)
         return (x, y, z)
 
-    patch('Front torque nameplate', nose_point, uniform(8), uniform(20), plate_mat, 'Livery',
+    patch('Front torque nameplate', nose_point, uniform(8), uniform(20), plate_mat, 'Cuerpo',
           normal=(-1, 0, 0.4), thick=.0006, tex=True)
 
     # Four small silver dome rivets pinning the corners of the nameplate
@@ -1261,7 +1245,37 @@ def build_livery():
             n_dir = (p_out - p).normalized()
             lathe(f'Nameplate rivet {ru:.1f}_{rv:.1f}',
                   [(0.0017, 0.0), (0.0017, 0.0005), (0.0012, 0.0011), (0.0001, 0.0012)],
-                  p, n_dir, RIVET_SILVER, 'Hardware', n=18, cap_ends=True)
+                  p, n_dir, RIVET_SILVER, 'Tornilleria', n=18, cap_ends=True)
+
+
+def build_branding():
+    """Create ONLY the Si TORC logo decals in the Branding collection, glued to Cuerpo."""
+    if not PARAMS.get('SHOW_BRANDING', True):
+        return
+
+    logo_mat, logo_aspect = make_logo_material()
+    logo_w = 0.047 * PARAMS['LOGO_SCALE']
+    logo_h = logo_w / logo_aspect
+    logo_cx, logo_cz = -0.0505, 0.1060
+    housing_ob = bpy.data.objects.get('Main drive housing')
+
+    for s, tag in ((-1, 'LH'), (1, 'RH')):
+        y_pos = s * (0.0320 + 0.0002)  # 0.2 mm outside the housing side face
+        # Same left-to-right reading orientation on both sides (not mirrored):
+        # Viewing LH (-Y): left is -X, right is +X. Viewing RH (+Y): left is +X, right is -X.
+        def logo_fn(u, v, sign=s, yp=y_pos):
+            dx = (u - 0.5) * logo_w
+            x = (logo_cx + dx) if sign < 0 else (logo_cx - dx)
+            z = logo_cz + (v - 0.5) * logo_h
+            return (x, yp, z)
+        ob = patch(f'{tag} SiTORC logo decal', logo_fn, uniform(1), uniform(1),
+                   logo_mat, 'Branding', normal=(0, s, 0), tex=True)
+        for ray in ('shadow', 'diffuse', 'glossy', 'transmission', 'volume_scatter'):
+            setattr(ob, 'visible_' + ray, False)
+        # Parent directly to Main drive housing so the logo always stays attached to Cuerpo
+        if housing_ob is not None:
+            ob.parent = housing_ob
+            ob.matrix_parent_inverse = housing_ob.matrix_world.inverted()
 
 
 # ---------------------------------------------------------------------------
@@ -1404,7 +1418,7 @@ def camera(name, pos, target, lens=75, ortho_scale=None):
         data.type = 'ORTHO'
         data.ortho_scale = ortho_scale
     ob = bpy.data.objects.new(name, data)
-    COL['Cameras'].objects.link(ob)
+    COL['Camaras'].objects.link(ob)
     ob.location = pos
     ob.rotation_euler = (Vector(target) - Vector(pos)).to_track_quat('-Z', 'Y').to_euler()
     CAMERAS[name] = ob
@@ -1481,6 +1495,28 @@ def resolution(value):
         raise argparse.ArgumentTypeError('expected WIDTHxHEIGHT')
 
 
+def apply_exploded_view():
+    """Explode subassemblies outward while keeping Branding glued to Cuerpo."""
+    # Cuerpo (and Branding parented to Main drive housing) stays anchored at origin.
+    for ob in COL['Cilindro'].objects:
+        ob.location += Vector((0.055, 0.0, 0.0))
+    for ob in COL['Cabezal'].objects:
+        if ob.name.startswith('RH '):
+            ob.location += Vector((0.0, 0.032, 0.0))
+        else:
+            ob.location += Vector((0.0, -0.045, 0.0))
+    for ob in COL['Acoples'].objects:
+        ob.location += Vector((0.0, 0.0, 0.045))
+    for ob in COL['Tornilleria'].objects:
+        if 'boot' in ob.name or 'hub' in ob.name:
+            ob.location += Vector((0.055, 0.0, 0.0))
+        elif 'swivel' in ob.name.lower() or 'manifold' in ob.name.lower():
+            ob.location += Vector((0.0, 0.0, 0.045))
+        elif 'rivet' not in ob.name.lower():
+            out_dir = ob.matrix_world.to_3x3() @ Vector((0.0, 0.0, 1.0))
+            ob.location += out_dir.normalized() * 0.018
+
+
 def build():
     global LIVERY
     parser = argparse.ArgumentParser()
@@ -1495,8 +1531,17 @@ def build():
                         help='skip writing tool.blend and tool.glb')
     parser.add_argument('--final', action='store_true',
                         help='high-resolution stills + turntable root rig')
+    parser.add_argument('--no-branding', action='store_true',
+                        help='override PARAMS[SHOW_BRANDING] to False')
+    parser.add_argument('--exploded', action='store_true',
+                        help='override PARAMS[EXPLODED] to True')
     argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
     args = parser.parse_args(argv)
+
+    if args.no_branding:
+        PARAMS['SHOW_BRANDING'] = False
+    if args.exploded:
+        PARAMS['EXPLODED'] = True
 
     LIVERY = LIVERIES[args.livery]
     if args.final:
@@ -1523,15 +1568,19 @@ def build():
         ('hydraulics', build_hydraulics),
         ('hardware', build_hardware),
         ('livery', build_livery),
+        ('branding', build_branding),
     ]:
         opt(label, fn)
 
     studio(args)
     cameras()
 
-    # Parent all tool parts under a single root Empty for clean export / turntable
+    if PARAMS.get('EXPLODED', False):
+        opt('exploded view', apply_exploded_view)
+
+    # Parent all top-level tool parts under a single root Empty for clean export / turntable
     root = bpy.data.objects.new('SiTORC_MXTA_Wrench', None)
-    COL['Housing'].objects.link(root)
+    COL['Cuerpo'].objects.link(root)
     for g in GROUPS:
         for ob in COL[g].objects:
             if ob != root and ob.parent is None:
@@ -1566,7 +1615,7 @@ def build():
 
     if PASTE:
         sc.render.filepath = '//'
-        print('Hydraulic torque wrench built. Press F12 to render (Cycles); cameras are in Cameras.', flush=True)
+        print('Hydraulic torque wrench built. Press F12 to render (Cycles); cameras are in Camaras.', flush=True)
     elif args.shots.lower() != 'none':
         shot_list = [s.strip() for s in args.shots.split(',') if s.strip() in CAMERAS]
         for cam_name in shot_list:
